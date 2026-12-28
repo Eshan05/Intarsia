@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="282" viewBox="0 0 960 282" role="img" aria-labelledby="title"><title id="title">Rotate three blocks in place with one reusable scratch slot</title>
+<rect width="960" height="282" rx="18" fill="#102138"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="32" y="42" text-anchor="start" font-size="26" font-weight="700" fill="#edf5fb">One scratch slot breaks a cycle</text>
+<text x="926" y="40" text-anchor="end" font-size="18" font-weight="400" fill="#adc2d7">4 KiB per block</text>
+<text x="32" y="88" text-anchor="start" font-size="17" font-weight="700" fill="#adc2d7">01</text>
+<text x="66" y="88" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">Save C</text>
+<rect x="32" y="106" width="56" height="52" rx="6" fill="#59dfbf"/>
+<text x="60" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">A</text>
+<rect x="94" y="106" width="56" height="52" rx="6" fill="#8db3ff"/>
+<text x="122" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">B</text>
+<rect x="156" y="106" width="56" height="52" rx="6" fill="#ffc66f"/>
+<text x="184" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">C</text>
+<path d="M224 132h20m-7 -7 7 7 -7 7" fill="none" stroke="#adc2d7" stroke-width="2.5"/>
+<text x="32" y="213" text-anchor="start" font-size="17" font-weight="400" fill="#adc2d7">Scratch</text>
+<rect x="156" y="180" width="56" height="52" rx="6" fill="#ffc66f"/>
+<text x="184" y="214" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">C</text>
+<text x="264" y="88" text-anchor="start" font-size="17" font-weight="700" fill="#adc2d7">02</text>
+<text x="298" y="88" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">Move B</text>
+<rect x="264" y="106" width="56" height="52" rx="6" fill="#59dfbf"/>
+<text x="292" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">A</text>
+<rect x="326" y="106" width="56" height="52" rx="6" fill="#314862"/>
+<text x="354" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#adc2d7">B</text>
+<rect x="388" y="106" width="56" height="52" rx="6" fill="#8db3ff"/>
+<text x="416" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">B</text>
+<path d="M456 132h20m-7 -7 7 7 -7 7" fill="none" stroke="#adc2d7" stroke-width="2.5"/>
+<text x="264" y="213" text-anchor="start" font-size="17" font-weight="400" fill="#adc2d7">Scratch</text>
+<rect x="388" y="180" width="56" height="52" rx="6" fill="#ffc66f"/>
+<text x="416" y="214" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">C</text>
+<text x="496" y="88" text-anchor="start" font-size="17" font-weight="700" fill="#adc2d7">03</text>
+<text x="530" y="88" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">Move A</text>
+<rect x="496" y="106" width="56" height="52" rx="6" fill="#314862"/>
+<text x="524" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#adc2d7">A</text>
+<rect x="558" y="106" width="56" height="52" rx="6" fill="#59dfbf"/>
+<text x="586" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">A</text>
+<rect x="620" y="106" width="56" height="52" rx="6" fill="#8db3ff"/>
+<text x="648" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">B</text>
+<path d="M688 132h20m-7 -7 7 7 -7 7" fill="none" stroke="#adc2d7" stroke-width="2.5"/>
+<text x="496" y="213" text-anchor="start" font-size="17" font-weight="400" fill="#adc2d7">Scratch</text>
+<rect x="620" y="180" width="56" height="52" rx="6" fill="#ffc66f"/>
+<text x="648" y="214" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">C</text>
+<text x="728" y="88" text-anchor="start" font-size="17" font-weight="700" fill="#adc2d7">04</text>
+<text x="762" y="88" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">Restore C</text>
+<rect x="728" y="106" width="56" height="52" rx="6" fill="#ffc66f"/>
+<text x="756" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">C</text>
+<rect x="790" y="106" width="56" height="52" rx="6" fill="#59dfbf"/>
+<text x="818" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">A</text>
+<rect x="852" y="106" width="56" height="52" rx="6" fill="#8db3ff"/>
+<text x="880" y="140" text-anchor="middle" font-size="23" font-weight="700" fill="#102138">B</text>
+<text x="728" y="213" text-anchor="start" font-size="17" font-weight="400" fill="#adc2d7">Scratch</text>
+<rect x="852" y="180" width="56" height="52" fill="none" rx="6" stroke="#adc2d7" stroke-dasharray="4 4"/>
+<text x="32" y="263" text-anchor="start" font-size="17" font-weight="400" fill="#adc2d7">Dimmed blocks can be overwritten. The saved C stays readable until the final write.</text>
+</g></svg>

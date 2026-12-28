@@ -1,0 +1,20 @@
+--- a/reference.py
++++ b/reference.py
+@@ -113,7 +113,7 @@
+             dif = bytearray()
+             lit = bytearray()
+         d = k * B
+-        end = set()
++        end = {}
+         buf = bytearray()
+         source = d
+         for off, data in parts:
+@@ -122,7 +122,7 @@
+                 if j in slots:
+                     off = -2 - slots[j] * B - off % B
+                     if last[j] == i:
+-                        end.add(j)
++                        end[j] = None
+                 else:
+                     off = -1
+                     data = new[d : d + len(data)]

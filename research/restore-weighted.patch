@@ -1,0 +1,82 @@
+--- a/src/bin/plan.rs
++++ b/src/bin/plan.rs
+@@ -263,7 +263,7 @@
+     let args: Vec<_> = std::env::args_os().skip(1).collect();
+     let [records, target, path, options @ ..] = args.as_slice() else {
+         return Err(io::Error::other(
+-            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted|adaptive|w1|w16]",
++            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted]",
+         ));
+     };
+     // SAFETY: research inputs must remain immutable for the entire run.
+@@ -271,45 +271,26 @@
+     let new = unsafe { Mmap::map(&File::open(target)?)? };
+     let (groups, cap) = parse(&data, new.len())?;
+     let steps = match options {
+-        [] => select(&groups, &new, cap, false)?.1,
+-        [mode] if mode == "weighted" => select(&groups, &new, cap, false)?.1,
+-        [mode] if mode == "adaptive" => {
+-            let (name, steps) = select(&groups, &new, cap, true)?;
+-            println!("{name}");
+-            steps
+-        }
+-        [mode] if mode == "w1" => order(&groups, 1),
+-        [mode] if mode == "w16" => order(&groups, 16),
++        [] => weighted(&groups, &new, cap)?,
++        [mode] if mode == "weighted" => weighted(&groups, &new, cap)?,
+         [mode] if mode == "forward" => (0..groups.len()).collect(),
+         [mode] if mode == "reverse" => (0..groups.len()).rev().collect(),
+-        _ => return Err(io::Error::other("unknown planner mode")),
++        _ => return Err(io::Error::other("expected forward, reverse or weighted")),
+     };
+     let mut out = BufWriter::new(File::create_new(path)?);
+     encode(&groups, &new, cap, &steps, &mut out)?;
+     out.flush()
+ }
+ 
+-// Keep the original two candidates first so equal scores preserve the baseline.
+-fn select(
+-    groups: &Groups,
+-    new: &[u8],
+-    cap: usize,
+-    adaptive: bool,
+-) -> io::Result<(&'static str, Vec<usize>)> {
++fn weighted(groups: &Groups, new: &[u8], cap: usize) -> io::Result<Vec<usize>> {
+     let mut best = None;
+-    let names = ["w1", "w16", "forward", "reverse"];
+-    for name in names.into_iter().take(if adaptive { 4 } else { 2 }) {
+-        let steps = match name {
+-            "w1" => order(groups, 1),
+-            "w16" => order(groups, 16),
+-            "forward" => (0..groups.len()).collect(),
+-            _ => (0..groups.len()).rev().collect(),
+-        };
++    for width in [1, 16] {
++        let steps = order(groups, width);
+         let mut z = ZlibEncoder::new(io::sink(), Compression::fast());
+         encode(groups, new, cap, &steps, &mut z)?;
+         z.try_finish()?;
+         if best.as_ref().is_none_or(|(size, _)| z.total_out() < *size) {
+-            best = Some((z.total_out(), (name, steps)))
++            best = Some((z.total_out(), steps))
+         }
+     }
+     Ok(best.unwrap().1)
+--- a/research/holdout.sha256
++++ b/research/holdout.sha256
+@@ -1,7 +1,7 @@
+ 75debb6a4277a003f33b5ef0aa04ed929ed66e20ff2a38ddb86eb526f476a158  Cargo.toml
+ 711a085cf90f797f8dc87eae5e5687f315ff1acacc87ccd0882c7dd312b5271d  Cargo.lock
+ 9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
+-b97ea2ff689c1349ce5c06015a0d7c1ce10ffbe88596391c2ad259a336c5aa62  src/bin/plan.rs
++360b435b07bc8ac7e21df699f8730e89d1f1806a9be938bbac50c51431e09653  src/bin/plan.rs
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
+ 2a6eca8bda6c7bf6713a31055fde2655c555475f0d2ee465b43ba7636115180a  research/records.py
+ ffc77af4d10c73b97425725b11515ee9d9bf872a0eb162e0ac20a7a56bd08de9  research/orders.py
+--- a/research/large.sha256
++++ b/research/large.sha256
+@@ -1,3 +1,3 @@
+ ab9e6488d4f6bbb23586d3c53ac81c7b7659a641f4702695a951d8fbff0dd630  research/large.txt
+ 77a37ea2c29e74f10a445692514379b1dc68f0d9c643d4d40310263ace9c687f  research/holdout.py
+-b41da2eccae77deaca7a274e4f033cf232be8f8159fe929622d4cfd6f0ba2e8b  research/holdout.sha256
++cd1a7b53c3b6a56ca3514b4130f18051951ba1563d6a3a5f25010b632d6ac791  research/holdout.sha256

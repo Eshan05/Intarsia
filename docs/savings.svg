@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="630" viewBox="0 0 960 630" role="img" aria-labelledby="title"><title id="title">Intarsia saved bytes on all 15 eligible Linux updates compared with the best detools layout</title>
+<rect width="960" height="630" rx="18" fill="#102138"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="32" y="42" text-anchor="start" font-size="27" font-weight="700" fill="#edf5fb">Bytes saved per update</text>
+<text x="32" y="73" text-anchor="start" font-size="18" font-weight="400" fill="#adc2d7">Against the smallest of five detools in-place patches for each binary</text>
+<text x="32" y="115" text-anchor="start" font-size="15" font-weight="700" fill="#adc2d7">LIBRARY</text>
+<text x="221" y="115" text-anchor="start" font-size="15" font-weight="700" fill="#adc2d7">0</text>
+<text x="473" y="115" text-anchor="middle" font-size="15" font-weight="700" fill="#adc2d7">300k</text>
+<text x="725" y="115" text-anchor="end" font-size="15" font-weight="700" fill="#adc2d7">600k</text>
+<text x="829" y="115" text-anchor="end" font-size="15" font-weight="700" fill="#adc2d7">BYTES</text>
+<text x="928" y="115" text-anchor="end" font-size="15" font-weight="700" fill="#adc2d7">SAVED</text>
+<rect x="221" y="129" width="1" height="461" rx="0" fill="#394f65"/>
+<rect x="473" y="129" width="1" height="461" rx="0" fill="#394f65"/>
+<rect x="725" y="129" width="1" height="461" rx="0" fill="#394f65"/>
+<text x="32" y="150" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">asyncpg</text>
+<rect x="221" y="138" width="479.48" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="150" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">570,815</text>
+<text x="928" y="150" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">23.51%</text>
+<text x="32" y="181" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">brotli</text>
+<rect x="221" y="169" width="148.4" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="181" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">176,669</text>
+<text x="928" y="181" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">22.65%</text>
+<text x="32" y="212" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">pymupdf</text>
+<rect x="221" y="200" width="102.17" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="212" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">121,634</text>
+<text x="928" y="212" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">19.03%</text>
+<text x="32" y="243" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">cramjam</text>
+<rect x="221" y="231" width="78.86" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="243" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">93,881</text>
+<text x="928" y="243" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">12.44%</text>
+<text x="32" y="274" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">propcache</text>
+<rect x="221" y="262" width="45.27" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="274" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">53,891</text>
+<text x="928" y="274" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">27.27%</text>
+<text x="32" y="305" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">tiktoken</text>
+<rect x="221" y="293" width="37.63" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="305" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">44,799</text>
+<text x="928" y="305" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">6.57%</text>
+<text x="32" y="336" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">frozenlist</text>
+<rect x="221" y="324" width="35.73" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="336" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">42,535</text>
+<text x="928" y="336" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">21.21%</text>
+<text x="32" y="367" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">xxhash</text>
+<rect x="221" y="355" width="25.16" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="367" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">29,958</text>
+<text x="928" y="367" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">18.82%</text>
+<text x="32" y="398" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">pyodbc</text>
+<rect x="221" y="386" width="21.66" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="398" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">25,787</text>
+<text x="928" y="398" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">11.20%</text>
+<text x="32" y="429" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">pyzmq</text>
+<rect x="221" y="417" width="8.26" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="429" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">9,829</text>
+<text x="928" y="429" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">14.49%</text>
+<text x="32" y="460" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">kiwisolver</text>
+<rect x="221" y="448" width="4.2" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="460" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">5,002</text>
+<text x="928" y="460" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">1.31%</text>
+<text x="32" y="491" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">simplejson</text>
+<rect x="221" y="479" width="3.42" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="491" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">4,069</text>
+<text x="928" y="491" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">24.14%</text>
+<text x="32" y="522" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">pycryptodome</text>
+<rect x="221" y="510" width="2.94" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="522" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">3,496</text>
+<text x="928" y="522" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">46.63%</text>
+<text x="32" y="553" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">contourpy</text>
+<rect x="221" y="541" width="2.48" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="553" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">2,954</text>
+<text x="928" y="553" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">91.00%</text>
+<text x="32" y="584" text-anchor="start" font-size="18" font-weight="400" fill="#edf5fb">pymongo</text>
+<rect x="221" y="572" width="0.86" height="13" rx="0" fill="#59dfbf"/>
+<text x="829" y="584" text-anchor="end" font-size="17" font-weight="400" fill="#edf5fb">1,020</text>
+<text x="928" y="584" text-anchor="end" font-size="17" font-weight="700" fill="#ffc66f">73.91%</text>
+</g></svg>

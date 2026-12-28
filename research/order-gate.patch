@@ -1,0 +1,588 @@
+--- a/src/bin/plan.rs
++++ b/src/bin/plan.rs
+@@ -263,7 +263,7 @@
+     let args: Vec<_> = std::env::args_os().skip(1).collect();
+     let [records, target, path, options @ ..] = args.as_slice() else {
+         return Err(io::Error::other(
+-            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted|adaptive [SECOND_RAW]|w1|w16]",
++            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted|adaptive [SECOND_RAW]|screened SECOND_RAW|w1|w16]",
+         ));
+     };
+     // SAFETY: research inputs must remain immutable for the entire run.
+@@ -278,6 +278,20 @@
+     let steps = match options {
+         [] => select(&groups, &new, cap, false, 1)?.remove(0).steps,
+         [mode] if mode == "weighted" => select(&groups, &new, cap, false, 1)?.remove(0).steps,
++        [mode, alternate] if mode == "screened" => {
++            let ranked = select(&groups, &new, cap, true, 2)?;
++            let first = &ranked[0];
++            write_plan(path, &first.steps)?;
++            println!("{} {} first", first.name, first.score);
++            if let Some(next) = ranked.get(1) {
++                let reason = screen(first, next);
++                if reason.is_some() {
++                    write_plan(alternate, &next.steps)?;
++                }
++                println!("{} {} {}", next.name, next.score, reason.unwrap_or("skip"));
++            }
++            return Ok(());
++        }
+         [mode] | [mode, _] if mode == "adaptive" => {
+             let ranked = select(&groups, &new, cap, true, options.len())?;
+             for (candidate, output) in ranked
+@@ -302,6 +316,18 @@
+     name: &'static str,
+     score: u64,
+     steps: Vec<usize>,
++}
++
++// The score margin is unrelated to the receiver's storage allowance.
++// A reversal changes which repeated data the LZMA dictionary sees first.
++fn screen(first: &Candidate, next: &Candidate) -> Option<&'static str> {
++    if next.score - first.score <= first.score / 100 {
++        Some("close")
++    } else if first.steps.iter().rev().eq(&next.steps) {
++        Some("reverse")
++    } else {
++        None
++    }
+ }
+
+ // Keep the original two candidates first so equal scores preserve the baseline.
+@@ -344,6 +370,26 @@
+ mod tests {
+     use super::*;
+     #[test]
++    fn screen_uses_integer_margin_and_actual_sequences() {
++        let first = Candidate {
++            name: "w16",
++            score: 199,
++            steps: vec![1, 0, 2],
++        };
++        let mut next = Candidate {
++            name: "w1",
++            score: 200,
++            steps: vec![0, 1, 2],
++        };
++        assert_eq!(screen(&first, &next), Some("close"));
++        next.score = 201;
++        assert_eq!(screen(&first, &next), None);
++        next.steps = vec![2, 0, 1];
++        assert_eq!(screen(&first, &next), Some("reverse"));
++        next.score = first.score;
++        assert_eq!(screen(&first, &next), Some("close"));
++    }
++    #[test]
+     fn growth_boundary_and_partial_block() {
+         let mut raw = Vec::from(99u32.to_le_bytes());
+         raw.extend(100u32.to_le_bytes());
+--- a/research/carry.py
++++ b/research/carry.py
+@@ -23,18 +23,13 @@
+ MODES = ("single", "chain")
+
+
+-def instructions(target, raw, work, mode):
++def recode(target, raw, work, mode):
+     with raw.open("rb") as src:
+         subprocess.run(
+             ["target/release/carry", target, mode, work / mode], stdin=src, check=True
+         )
+-    return work / mode
+-
+-
+-def recode(target, raw, work, mode):
+-    stream = instructions(target, raw, work, mode)
+     patch = work / (mode + ".lzma")
+-    encode(stream, patch, PROFILE, raw=True)
++    encode(work / mode, patch, PROFILE, raw=True)
+     return patch
+
+
+--- a/research/selection.py
++++ b/research/selection.py
+@@ -12,7 +12,7 @@
+ from pathlib import Path
+ from time import perf_counter
+
+-from carry import instructions
++from carry import recode
+ from chrome_profiles import encode
+ from directory import PROFILE
+ from directory import receiver as build_receiver
+@@ -54,34 +54,25 @@
+     return min(sizes, key=sizes.get)
+
+
+-def score(path):
+-    """Count a fast LZMA stream without keeping a second compressed copy."""
+-    lc, pb, mib, nice = map(int, PROFILE.split("-"))
+-    compressor = lzma.LZMACompressor(
+-        format=lzma.FORMAT_ALONE,
+-        filters=[
+-            {
+-                "id": lzma.FILTER_LZMA1,
+-                "preset": 6,
+-                "lc": lc,
+-                "pb": pb,
+-                "dict_size": mib << 20,
+-                "nice_len": nice,
+-                "mode": lzma.MODE_FAST,
+-                "mf": lzma.MF_HC4,
+-                "depth": 16,
+-            }
+-        ],
+-    )
+-    size = 0
+-    with path.open("rb") as stream:
+-        while chunk := stream.read(1 << 20):
+-            size += len(compressor.compress(chunk))
+-    return size + len(compressor.flush())
+-
+-
+-def admit(first, second):
+-    return second <= first
++def screened_orders(records, new, raw, alternate):
++    lines = subprocess.check_output(
++        ["target/release/plan", records, new, raw, "screened", alternate], text=True
++    ).splitlines()
++    if len(lines) not in (1, 2):
++        raise ValueError("unexpected number of ranked orders")
++    first, score, label = lines[0].split()
++    if label != "first":
++        raise ValueError("missing first order")
++    orders = [first]
++    screen = {"first_score": int(score), "reason": "single"}
++    if len(lines) == 2:
++        name, score, reason = lines[1].split()
++        if reason not in ("skip", "close", "reverse"):
++            raise ValueError("unknown screening decision")
++        screen.update(second=name, second_score=int(score), reason=reason)
++        if reason != "skip":
++            orders.append(name)
++    return orders, screen
+
+
+ def generate(
+@@ -93,21 +84,24 @@
+     binary=None,
+     *,
+     legacy=False,
+-    second: bool | None = None,
++    second=True,
++    screened=False,
+ ):
+-    """Score by default. Explicit True and False force two orders and one order."""
+     if legacy:
+         second = False
+-    screened = second is None
++    if screened and not second:
++        raise ValueError("screening requires a second-order candidate")
+     if not legacy and binary is None:
+         binary = build_receiver(work)
+     raw = work / "selected"
+     alternate = work / "alternate"
+-    command = ["target/release/plan", records, new, raw, "adaptive"]
+-    if second is not False:
+-        command.append(alternate)
+-    orders = subprocess.check_output(command, text=True).splitlines()
+-    screen = {"reason": "single", "first_score": ""}
++    if screened:
++        orders, screen = screened_orders(records, new, raw, alternate)
++    else:
++        command = ["target/release/plan", records, new, raw, "adaptive"]
++        if second:
++            command.append(alternate)
++        orders = subprocess.check_output(command, text=True).splitlines()
+     candidates = {"legacy": work / "legacy.v3"}
+     compress(raw, candidates["legacy"])
+     if not legacy:
+@@ -120,25 +114,10 @@
+                 if index == 0:
+                     candidates["baseline"] = work / "baseline.v3"
+                     encode(gated, candidates["baseline"], PROFILE, raw=True)
+-                stream = instructions(new, gated, Path(tmp), "chain")
+-                if screened and len(orders) == 2:
+-                    if index == 0:
+-                        screen["first_score"] = score(stream)
+-                    else:
+-                        other = score(stream)
+-                        keep = admit(screen["first_score"], other)
+-                        screen.update(
+-                            second=orders[1],
+-                            second_score=other,
+-                            reason="keep" if keep else "skip",
+-                        )
+-                        if not keep:
+-                            orders = orders[:1]
+-                            break
+                 key = "second_chain" if index else "chain"
+-                compressed = Path(tmp) / "chain.lzma"
+-                encode(stream, compressed, PROFILE, raw=True)
+-                candidates[key] = compressed.rename(work / f"{key}.lzma")
++                candidates[key] = recode(new, gated, Path(tmp), "chain").rename(
++                    work / f"{key}.lzma"
++                )
+         del target
+     sizes = {name: path.stat().st_size for name, path in candidates.items()}
+     selected = choose(sizes)
+@@ -149,7 +128,7 @@
+         result = check_patch(binary, old, new, winner)
+     with winner.open("rb") as src, patch.open("xb") as dst:
+         shutil.copyfileobj(src, dst)
+-    if second is not False:
++    if second:
+         result["orders"] = orders
+     if screened:
+         result["screen"] = screen
+@@ -189,39 +168,25 @@
+
+
+ if __name__ == "__main__":
+-    parser = argparse.ArgumentParser(
+-        description="By default a fast LZMA trial decides whether to fully encode a second write order."
+-    )
++    parser = argparse.ArgumentParser()
+     parser.add_argument("old", type=Path)
+     parser.add_argument("new", type=Path)
+     parser.add_argument("--records", type=Path)
+     action = parser.add_mutually_exclusive_group()
+-    action.add_argument(
+-        "--patch", type=Path, help="emit the smallest candidate after verification"
+-    )
++    action.add_argument("--patch", type=Path, help="emit the smallest verified patch")
+     action.add_argument("--verify", type=Path, help="verify a tagged or legacy patch")
+     mode = parser.add_mutually_exclusive_group()
+     mode.add_argument(
+         "--legacy", action="store_true", help="use the original selector and receiver"
+     )
+     mode.add_argument(
+-        "--fast",
+-        dest="second",
+-        action="store_false",
+-        help="only encode the first-ranked write order",
++        "--fast", action="store_true", help="only encode the first-ranked write order"
+     )
+-    mode.add_argument(
+-        "--full",
+-        dest="second",
+-        action="store_true",
+-        help="always try the second distinct order when available",
+-    )
+-    parser.set_defaults(second=None)
+     args = parser.parse_args()
+     if args.legacy and not args.patch:
+         parser.error("--legacy requires --patch")
+-    if args.second is not None and not args.patch:
+-        parser.error(("--full" if args.second else "--fast") + " requires --patch")
++    if args.fast and not args.patch:
++        parser.error("--fast requires --patch")
+     if args.patch and args.patch.exists():
+         parser.error("output already exists")
+     with tempfile.TemporaryDirectory() as tmp:
+@@ -246,7 +211,7 @@
+                         work,
+                         args.patch,
+                         legacy=args.legacy,
+-                        second=args.second,
++                        second=not args.fast,
+                     )
+                 )
+             )
+--- a/research/test_selection.py
++++ b/research/test_selection.py
+@@ -1,55 +1,17 @@
+ """Tie and compatibility checks for the final encoding selector."""
+
+ import json
+-import lzma
+ import random
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from pathlib import Path
+-from unittest.mock import patch
+
+-from records import export
+-from selection import admit, build_receiver, choose, generate, score
++from selection import choose
+
+
+ class TestSelection(unittest.TestCase):
+-    @classmethod
+-    def setUpClass(cls):
+-        subprocess.run(
+-            ["cargo", "build", "--locked", "--release", "--bins"], check=True
+-        )
+-
+-    def test_fast_lzma_tie_and_reversed_ranking(self):
+-        self.assertTrue(admit(200, 200))
+-        self.assertFalse(admit(200, 201))
+-        self.assertTrue(admit(200, 198))
+-
+-    def test_price_entire_instruction_stream(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            src = Path(tmp) / "stream"
+-            data = random.Random(42).randbytes((1 << 20) + 3351)
+-            src.write_bytes(data)
+-            trial = lzma.compress(
+-                data,
+-                format=lzma.FORMAT_ALONE,
+-                filters=[
+-                    {
+-                        "id": lzma.FILTER_LZMA1,
+-                        "preset": 6,
+-                        "lc": 3,
+-                        "pb": 0,
+-                        "dict_size": 12 << 20,
+-                        "nice_len": 273,
+-                        "mode": lzma.MODE_FAST,
+-                        "mf": lzma.MF_HC4,
+-                        "depth": 16,
+-                    }
+-                ],
+-            )
+-            self.assertEqual(score(src), len(trial))
+-
+     def test_prefer_original_format_on_ties(self):
+         self.assertEqual(choose({"legacy": 25, "baseline": 25, "chain": 25}), "legacy")
+         self.assertEqual(
+@@ -65,57 +27,10 @@
+         self.assertEqual(choose(dict(first, second_chain=94)), "chain")
+         self.assertEqual(choose(dict(first, second_chain=93)), "second_chain")
+
+-    def test_screening_is_optional_and_never_overrides_the_final_size(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            root = Path(tmp)
+-            old, new, records = (root / k for k in ("old", "new", "records"))
+-            data = random.Random(37).randbytes(4096 * 5)
+-            old.write_bytes(data)
+-            new.write_bytes(data[4096:] + data[:4096])
+-            export(old, new, records)
+-            binary = build_receiver(root)
+-
+-            def build(name, **options):
+-                work, output = root / name, root / (name + ".patch")
+-                work.mkdir()
+-                info = generate(old, new, records, work, output, binary, **options)
+-                return info, output.read_bytes()
+-
+-            with patch("selection.score", side_effect=AssertionError):
+-                fast = build("fast", second=False)
+-                full = build("full", second=True)
+-            self.assertIn("second_chain", full[0]["sizes"])
+-            for scores, reason, expected in (
+-                ((100, 101), "skip", fast),
+-                ((100, 100), "keep", full),
+-                ((100, 99), "keep", full),
+-            ):
+-                with (
+-                    self.subTest(scores=scores),
+-                    patch("selection.score", side_effect=scores) as score_mock,
+-                ):
+-                    result, payload = build(str(scores[1]))
+-                    self.assertEqual(score_mock.call_count, 2)
+-                    self.assertEqual(result["screen"]["reason"], reason)
+-                    self.assertEqual(result["sizes"], expected[0]["sizes"])
+-                    self.assertEqual(payload, expected[1])
+-
+-    def test_modes_require_patch_and_are_exclusive(self):
+-        cmd = [sys.executable, "research/selection.py", "old", "new"]
+-        for flags in (
+-            ["--full"],
+-            ["--fast"],
+-            ["--full", "--verify", "example"],
+-            ["--fast", "--full", "--patch", "example"],
+-            ["--legacy", "--full", "--patch", "example"],
+-        ):
+-            with self.subTest(flags=flags):
+-                result = subprocess.run(
+-                    [*cmd, *flags], capture_output=True, check=False
+-                )
+-                self.assertEqual(result.returncode, 2)
+-
+     def test_selector_modes_and_replay(self):
++        subprocess.run(
++            ["cargo", "build", "--locked", "--release", "--bins"], check=True
++        )
+         with tempfile.TemporaryDirectory() as tmp:
+             work = Path(tmp)
+             old, new = work / "old", work / "new"
+@@ -124,7 +39,7 @@
+             new.write_bytes(data[4096:] + data[:4096])
+             cmd = [sys.executable, "research/selection.py", old, new]
+
+-            def emit(name, *flags):
++            def generate(name, *flags):
+                 dest = work / name
+                 report = json.loads(
+                     subprocess.check_output([*cmd, "--patch", dest, *flags])
+@@ -134,36 +49,24 @@
+                 self.assertEqual(verified["verified"], new.stat().st_size)
+                 return report
+
+-            legacy = emit("legacy", "--legacy")
+-            fast = emit("fast", "--fast")
+-            full = emit("full", "--full")
+-            default = emit("default")
++            legacy = generate("legacy", "--legacy")
++            fast = generate("fast", "--fast")
++            default = generate("default")
+             self.assertEqual(list(legacy["sizes"]), ["legacy"])
+             self.assertEqual(fast["sizes"]["legacy"], legacy["sizes"]["legacy"])
+-            for explicit in (legacy, fast, full):
+-                self.assertNotIn("screen", explicit)
+-            self.assertEqual(full["orders"][0], fast["order"])
+-            self.assertEqual(len(full["orders"]), 2)
++            self.assertEqual(default["orders"][0], fast["order"])
++            self.assertEqual(len(default["orders"]), 2)
+             self.assertEqual(
+-                full["sizes"].keys() - fast["sizes"].keys(), {"second_chain"}
++                default["sizes"].keys() - fast["sizes"].keys(), {"second_chain"}
+             )
+-            screen = default["screen"]
+-            self.assertEqual(screen["second"], full["orders"][1])
+-            keep = screen["second_score"] <= screen["first_score"]
+-            self.assertEqual(screen["reason"], "keep" if keep else "skip")
+-            self.assertEqual(default["sizes"], (full if keep else fast)["sizes"])
+-            expected = work / ("full" if keep else "fast")
+-            self.assertEqual((work / "default").read_bytes(), expected.read_bytes())
+             self.assertLessEqual(
+                 (work / "default").stat().st_size, (work / "fast").stat().st_size
+             )
+             self.assertEqual(old.read_bytes(), data)
+             new.write_bytes(data[:100])
+-            only = emit("single")
++            only = generate("single")
+             self.assertEqual(only["orders"], ["w1"])
+             self.assertNotIn("second_chain", only["sizes"])
+-            self.assertEqual(only["screen"]["reason"], "single")
+-            self.assertNotIn("second_score", only["screen"])
+
+
+ if __name__ == "__main__":
+--- a/research/order_gate.py
++++ b/research/order_gate.py
+@@ -2,9 +2,7 @@
+
+ import argparse
+ import csv
+-import os
+ import resource
+-import shutil
+ import subprocess
+ import sys
+ import tempfile
+@@ -76,7 +74,8 @@
+             work,
+             patch,
+             binary,
+-            second={"fast": False, "full": True, "screened": None}[mode],
++            second=mode != "fast",
++            screened=mode == "screened",
+         )
+         elapsed = perf_counter_ns() - start
+         scale = 1 if sys.platform == "darwin" else 1024
+@@ -92,7 +91,7 @@
+ def compare(results, patches):
+     fast, full, trial = (results[m] for m in MODES)
+     decision = trial["screen"]
+-    admitted = decision["reason"] in ("close", "reverse", "keep")
++    admitted = decision["reason"] in ("close", "reverse")
+     expected = "full" if admitted else "fast"
+     orders = [fast["order"]]
+     if "second" in decision:
+@@ -197,34 +196,8 @@
+             sys.stdout.flush()
+
+
+-def prepare(destination, study):
+-    """Restore the measured generator and its checksums outside the checkout."""
+-    source = ROOT.resolve().parent
+-    for name in ("Cargo.toml", "Cargo.lock"):
+-        shutil.copyfile(source / name, destination / name)
+-    for name in ("src", "tests", "research"):
+-        shutil.copytree(
+-            source / name,
+-            destination / name,
+-            ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"),
+-        )
+-    # A user can put TMPDIR inside a checkout. Git would then interpret new
+-    # files relative to the parent repository and skip the checksum manifest.
+-    subprocess.run(
+-        ["git", "apply", f"research/{study}.patch"],
+-        cwd=destination,
+-        env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(destination.resolve().parent)),
+-        check=True,
+-    )
+-    if not (destination / "research" / f"{study}.sha256").is_file():
+-        raise ValueError("experiment restoration did not produce a checksum manifest")
+-
+-
+ if __name__ == "__main__":
+-    from report_order_gate import add_study_flags
+-
+     parser = argparse.ArgumentParser(description=__doc__)
+-    add_study_flags(parser)
+     parser.add_argument("--cache", type=Path)
+     action = parser.add_mutually_exclusive_group(required=True)
+     action.add_argument(
+@@ -234,16 +207,7 @@
+         "--timing", type=Path, help="new timing CSV for a full benchmark"
+     )
+     args = parser.parse_args()
+-    if args.timing and args.timing.exists():
+-        parser.error("--timing requires a new file")
+-    with tempfile.TemporaryDirectory() as folder:
+-        dest = Path(folder)
+-        prepare(dest, args.study)
+-        command = [sys.executable, "research/order_gate.py"]
+-        if args.pin:
+-            command.extend(["--pin", args.pin.resolve()])
+-        else:
+-            command.extend(["--timing", args.timing.resolve()])
+-            if args.cache:
+-                command.extend(["--cache", args.cache.resolve()])
+-        subprocess.run(command, cwd=dest, check=True)
++    if args.pin:
++        pin(args.pin)
++    else:
++        run(args.cache, args.timing)
+diff --git a/research/order-gate.sha256 b/research/order-gate.sha256
+new file mode 100644
+--- /dev/null
++++ b/research/order-gate.sha256
+@@ -0,0 +1,32 @@
++75debb6a4277a003f33b5ef0aa04ed929ed66e20ff2a38ddb86eb526f476a158  Cargo.toml
++711a085cf90f797f8dc87eae5e5687f315ff1acacc87ccd0882c7dd312b5271d  Cargo.lock
++9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
++c7d950f16f536db6af34bd50b6cfe9fbd7312dc493896178a3d45725b916e8e8  src/carry_codec.rs
++66749222372adf0bc7cc15440f912a371f0c5987ceffac6a69e0936b3df99867  src/bin/plan.rs
++f681d81a0f6416da3aebff740ef35aefa3d4332b0e685bf19c906864b9111416  src/bin/carry.rs
++7d4373a354a882e052b874bf0b58b6d54c6196abda2ac8e280451ad8b4987640  src/bin/sequence.rs
++e03f5ac0f329cc37eec072075608fb4999d6d004cac33da3ab2a1c27488d4fa6  research/carry.py
++882bed2e6dee83a78869a7877c4da75649a951456374f75f9f2ac80599cc9320  research/carry.patch
++2a6eca8bda6c7bf6713a31055fde2655c555475f0d2ee465b43ba7636115180a  research/records.py
++24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
++c49880a5304e841cfc5ba40d24686bfb44e160d958ecf63e68ba3d6ee3ed2db0  research/sequence.py
++3e8994a8944a69d6ba349dff6e668b4eb5ab40201e49293dcfca17699835f1a1  research/match_cost.py
++3c3561be6622cb452ba95c7757030ddeb00075c3053b98f96abac6f532cb934f  research/directory.py
++92dcedd845c176797160ea85f52e641a2305a9b3015e80bda545620bde462762  research/directory.patch
++d86e3ca56632774cda09466b2207be469b66e7db7a2b216066ab9ff6f1007ffe  research/extents.rs
++5ecaa3a062350d9ec50051f349926459c2001e42e5a38095351566ff2e12424b  research/chrome_profiles.py
++77a37ea2c29e74f10a445692514379b1dc68f0d9c643d4d40310263ace9c687f  research/holdout.py
++0a84261923b0f846b6c34b5ffa3f6489795455169e765a1aa74b3368ec7a226e  research/diagnose.py
++defa14af62ab0c97ae3df19ce24b6cd55b5dc68d7949bb7164d2eb5e8a245655  research/information.py
++b0eb7006af9824d793f361f2671c353fda3c87d6fa0c9831b8228b57e524129e  research/budget.py
++9785a0bb2a0158d381d4a763cfc6bd9c699093486ef3fa4267cd46d78303429a  research/budget.patch
++a2a71167f0c0cf43183fcde084b5bc35f156ddc8795952b92050433f815e4ada  research/grouping.py
++2a24b3ea039667cb73d29211b8854b820ab26638dba4bc3b3e517020bdb7933e  research/selection.py
++14af71b6e07d8bdf30faa53b6d2688a5fb2a1bc2401aaac05f3a8e819871123d  research/second_order_inputs.py
++ffc77af4d10c73b97425725b11515ee9d9bf872a0eb162e0ac20a7a56bd08de9  research/orders.py
++60019bc0dfe6fa45992135adc2f901c7ac3d4087c2293cfd83313e754fa25fb8  research/chrome.py
++f39b87d83c3c7dfc39dee75317ca7c1698b191597e7d9286737756d5f80f98fe  research/deploy.py
++760f1221bf7c7ded45fd07c4a909f0119b3707622027724f252fa1b15b969a41  research/chrome_updater.py
++cea168a0fffddefe8801399ff452de9ac7f4d5949aa1df7ee7c8d3c5038983fd  research/order-gate-protocol.md
++1b0e85c9718465bdeb890ba943ca99c0785b6ac8176db78a9ffaa258dc2c0453  research/order-gate.tsv
++d1548df2793157cc05ef567df9dda52b44328ca62b22a242dea6f3079a4ab6ce  research/order_gate.py

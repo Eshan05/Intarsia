@@ -1,0 +1,48 @@
+--- a/src/bin/directory.rs
++++ b/src/bin/directory.rs
+@@ -32,6 +32,9 @@
+     buf[n..].fill(0);
+     f.read_exact_at(&mut buf[..n], off)
+ }
++#[path = "../carry_codec.rs"]
++mod carry_codec;
++use carry_codec::Mode;
+ fn install(r: &mut impl Read, f: &Extents, tmp: &File) -> io::Result<()> {
+     let old = f.old;
+     let mut h = [0; 4];
+@@ -41,7 +44,14 @@
+     };
+     let n = field()?;
+     let cap = field()?;
+-    let count = field()? as usize;
++    let tagged = field()? as usize;
++    let mode = match tagged >> 30 {
++        0 => None,
++        1 => Some(Mode::Single),
++        2 => Some(Mode::Chain),
++        _ => return Err(bad()),
++    };
++    let count = tagged & 0x3fff_ffff;
+     check(count == n.div_ceil(B as u64) as usize && n == f.new && cap <= f.limit)?;
+     let mut written = vec![false; count];
+     let mut saved = vec![false; (cap / B as u64) as usize];
+@@ -56,6 +66,7 @@
+         r.read_exact(&mut group)?;
+         let (mut meta, data) = group.split_at(m);
+         let (mut diff, mut lit) = data.split_at(d);
++        let mut carry = 0i16;
+         for _ in 0..GROUP.min(count - base) {
+             k += var(&mut meta)?;
+             let index = k as usize;
+@@ -93,7 +104,10 @@
+                     }
+                     diff.read_exact(bytes)?;
+                     for (x, y) in bytes.iter_mut().zip(&src) {
+-                        *x = x.wrapping_add(*y)
++                        *x = match mode {
++                            None => x.wrapping_add(*y),
++                            Some(codec) => codec.decode(*y, *x, &mut carry),
++                        };
+                     }
+                 }
+                 pos += size;

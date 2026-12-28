@@ -1,0 +1,407 @@
+--- a/research/selection.py
++++ b/research/selection.py
+@@ -12,7 +12,7 @@
+ from pathlib import Path
+ from time import perf_counter
+
+-from carry import instructions
++from carry import recode
+ from chrome_profiles import encode
+ from directory import PROFILE
+ from directory import receiver as build_receiver
+@@ -54,60 +54,17 @@
+     return min(sizes, key=sizes.get)
+
+
+-def score(path):
+-    """Count a fast LZMA stream without keeping a second compressed copy."""
+-    lc, pb, mib, nice = map(int, PROFILE.split("-"))
+-    compressor = lzma.LZMACompressor(
+-        format=lzma.FORMAT_ALONE,
+-        filters=[
+-            {
+-                "id": lzma.FILTER_LZMA1,
+-                "preset": 6,
+-                "lc": lc,
+-                "pb": pb,
+-                "dict_size": mib << 20,
+-                "nice_len": nice,
+-                "mode": lzma.MODE_FAST,
+-                "mf": lzma.MF_HC4,
+-                "depth": 16,
+-            }
+-        ],
+-    )
+-    size = 0
+-    with path.open("rb") as stream:
+-        while chunk := stream.read(1 << 20):
+-            size += len(compressor.compress(chunk))
+-    return size + len(compressor.flush())
+-
+-
+-def admit(first, second):
+-    return second <= first
+-
+-
+-def generate(
+-    old,
+-    new,
+-    records,
+-    work,
+-    patch,
+-    binary=None,
+-    *,
+-    legacy=False,
+-    second: bool | None = None,
+-):
+-    """Score by default. Explicit True and False force two orders and one order."""
++def generate(old, new, records, work, patch, binary=None, *, legacy=False, second=True):
+     if legacy:
+         second = False
+-    screened = second is None
+     if not legacy and binary is None:
+         binary = build_receiver(work)
+     raw = work / "selected"
+     alternate = work / "alternate"
+     command = ["target/release/plan", records, new, raw, "adaptive"]
+-    if second is not False:
++    if second:
+         command.append(alternate)
+     orders = subprocess.check_output(command, text=True).splitlines()
+-    screen = {"reason": "single", "first_score": ""}
+     candidates = {"legacy": work / "legacy.v3"}
+     compress(raw, candidates["legacy"])
+     if not legacy:
+@@ -120,25 +77,10 @@
+                 if index == 0:
+                     candidates["baseline"] = work / "baseline.v3"
+                     encode(gated, candidates["baseline"], PROFILE, raw=True)
+-                stream = instructions(new, gated, Path(tmp), "chain")
+-                if screened and len(orders) == 2:
+-                    if index == 0:
+-                        screen["first_score"] = score(stream)
+-                    else:
+-                        other = score(stream)
+-                        keep = admit(screen["first_score"], other)
+-                        screen.update(
+-                            second=orders[1],
+-                            second_score=other,
+-                            reason="keep" if keep else "skip",
+-                        )
+-                        if not keep:
+-                            orders = orders[:1]
+-                            break
+                 key = "second_chain" if index else "chain"
+-                compressed = Path(tmp) / "chain.lzma"
+-                encode(stream, compressed, PROFILE, raw=True)
+-                candidates[key] = compressed.rename(work / f"{key}.lzma")
++                candidates[key] = recode(new, gated, Path(tmp), "chain").rename(
++                    work / f"{key}.lzma"
++                )
+         del target
+     sizes = {name: path.stat().st_size for name, path in candidates.items()}
+     selected = choose(sizes)
+@@ -149,10 +91,8 @@
+         result = check_patch(binary, old, new, winner)
+     with winner.open("rb") as src, patch.open("xb") as dst:
+         shutil.copyfileobj(src, dst)
+-    if second is not False:
++    if second:
+         result["orders"] = orders
+-    if screened:
+-        result["screen"] = screen
+     order = orders[1] if selected == "second_chain" else orders[0]
+     return dict(order=order, sizes=sizes, selected=selected, **result)
+
+@@ -189,39 +129,25 @@
+
+
+ if __name__ == "__main__":
+-    parser = argparse.ArgumentParser(
+-        description="By default a fast LZMA trial decides whether to fully encode a second write order."
+-    )
++    parser = argparse.ArgumentParser()
+     parser.add_argument("old", type=Path)
+     parser.add_argument("new", type=Path)
+     parser.add_argument("--records", type=Path)
+     action = parser.add_mutually_exclusive_group()
+-    action.add_argument(
+-        "--patch", type=Path, help="emit the smallest candidate after verification"
+-    )
++    action.add_argument("--patch", type=Path, help="emit the smallest verified patch")
+     action.add_argument("--verify", type=Path, help="verify a tagged or legacy patch")
+     mode = parser.add_mutually_exclusive_group()
+     mode.add_argument(
+         "--legacy", action="store_true", help="use the original selector and receiver"
+     )
+     mode.add_argument(
+-        "--fast",
+-        dest="second",
+-        action="store_false",
+-        help="only encode the first-ranked write order",
++        "--fast", action="store_true", help="only encode the first-ranked write order"
+     )
+-    mode.add_argument(
+-        "--full",
+-        dest="second",
+-        action="store_true",
+-        help="always try the second distinct order when available",
+-    )
+-    parser.set_defaults(second=None)
+     args = parser.parse_args()
+     if args.legacy and not args.patch:
+         parser.error("--legacy requires --patch")
+-    if args.second is not None and not args.patch:
+-        parser.error(("--full" if args.second else "--fast") + " requires --patch")
++    if args.fast and not args.patch:
++        parser.error("--fast requires --patch")
+     if args.patch and args.patch.exists():
+         parser.error("output already exists")
+     with tempfile.TemporaryDirectory() as tmp:
+@@ -246,7 +172,7 @@
+                         work,
+                         args.patch,
+                         legacy=args.legacy,
+-                        second=args.second,
++                        second=not args.fast,
+                     )
+                 )
+             )
+--- a/research/carry.py
++++ b/research/carry.py
+@@ -23,18 +23,13 @@
+ MODES = ("single", "chain")
+
+
+-def instructions(target, raw, work, mode):
++def recode(target, raw, work, mode):
+     with raw.open("rb") as src:
+         subprocess.run(
+             ["target/release/carry", target, mode, work / mode], stdin=src, check=True
+         )
+-    return work / mode
+-
+-
+-def recode(target, raw, work, mode):
+-    stream = instructions(target, raw, work, mode)
+     patch = work / (mode + ".lzma")
+-    encode(stream, patch, PROFILE, raw=True)
++    encode(work / mode, patch, PROFILE, raw=True)
+     return patch
+
+
+--- a/research/test_selection.py
++++ b/research/test_selection.py
+@@ -1,55 +1,17 @@
+ """Tie and compatibility checks for the final encoding selector."""
+
+ import json
+-import lzma
+ import random
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from pathlib import Path
+-from unittest.mock import patch
+
+-from records import export
+-from selection import admit, build_receiver, choose, generate, score
++from selection import choose
+
+
+ class TestSelection(unittest.TestCase):
+-    @classmethod
+-    def setUpClass(cls):
+-        subprocess.run(
+-            ["cargo", "build", "--locked", "--release", "--bins"], check=True
+-        )
+-
+-    def test_fast_lzma_tie_and_reversed_ranking(self):
+-        self.assertTrue(admit(200, 200))
+-        self.assertFalse(admit(200, 201))
+-        self.assertTrue(admit(200, 198))
+-
+-    def test_price_entire_instruction_stream(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            src = Path(tmp) / "stream"
+-            data = random.Random(42).randbytes((1 << 20) + 3351)
+-            src.write_bytes(data)
+-            trial = lzma.compress(
+-                data,
+-                format=lzma.FORMAT_ALONE,
+-                filters=[
+-                    {
+-                        "id": lzma.FILTER_LZMA1,
+-                        "preset": 6,
+-                        "lc": 3,
+-                        "pb": 0,
+-                        "dict_size": 12 << 20,
+-                        "nice_len": 273,
+-                        "mode": lzma.MODE_FAST,
+-                        "mf": lzma.MF_HC4,
+-                        "depth": 16,
+-                    }
+-                ],
+-            )
+-            self.assertEqual(score(src), len(trial))
+-
+     def test_prefer_original_format_on_ties(self):
+         self.assertEqual(choose({"legacy": 25, "baseline": 25, "chain": 25}), "legacy")
+         self.assertEqual(
+@@ -65,57 +27,10 @@
+         self.assertEqual(choose(dict(first, second_chain=94)), "chain")
+         self.assertEqual(choose(dict(first, second_chain=93)), "second_chain")
+
+-    def test_screening_is_optional_and_never_overrides_the_final_size(self):
+-        with tempfile.TemporaryDirectory() as tmp:
+-            root = Path(tmp)
+-            old, new, records = (root / k for k in ("old", "new", "records"))
+-            data = random.Random(37).randbytes(4096 * 5)
+-            old.write_bytes(data)
+-            new.write_bytes(data[4096:] + data[:4096])
+-            export(old, new, records)
+-            binary = build_receiver(root)
+-
+-            def build(name, **options):
+-                work, output = root / name, root / (name + ".patch")
+-                work.mkdir()
+-                info = generate(old, new, records, work, output, binary, **options)
+-                return info, output.read_bytes()
+-
+-            with patch("selection.score", side_effect=AssertionError):
+-                fast = build("fast", second=False)
+-                full = build("full", second=True)
+-            self.assertIn("second_chain", full[0]["sizes"])
+-            for scores, reason, expected in (
+-                ((100, 101), "skip", fast),
+-                ((100, 100), "keep", full),
+-                ((100, 99), "keep", full),
+-            ):
+-                with (
+-                    self.subTest(scores=scores),
+-                    patch("selection.score", side_effect=scores) as score_mock,
+-                ):
+-                    result, payload = build(str(scores[1]))
+-                    self.assertEqual(score_mock.call_count, 2)
+-                    self.assertEqual(result["screen"]["reason"], reason)
+-                    self.assertEqual(result["sizes"], expected[0]["sizes"])
+-                    self.assertEqual(payload, expected[1])
+-
+-    def test_modes_require_patch_and_are_exclusive(self):
+-        cmd = [sys.executable, "research/selection.py", "old", "new"]
+-        for flags in (
+-            ["--full"],
+-            ["--fast"],
+-            ["--full", "--verify", "example"],
+-            ["--fast", "--full", "--patch", "example"],
+-            ["--legacy", "--full", "--patch", "example"],
+-        ):
+-            with self.subTest(flags=flags):
+-                result = subprocess.run(
+-                    [*cmd, *flags], capture_output=True, check=False
+-                )
+-                self.assertEqual(result.returncode, 2)
+-
+     def test_selector_modes_and_replay(self):
++        subprocess.run(
++            ["cargo", "build", "--locked", "--release", "--bins"], check=True
++        )
+         with tempfile.TemporaryDirectory() as tmp:
+             work = Path(tmp)
+             old, new = work / "old", work / "new"
+@@ -124,7 +39,7 @@
+             new.write_bytes(data[4096:] + data[:4096])
+             cmd = [sys.executable, "research/selection.py", old, new]
+
+-            def emit(name, *flags):
++            def generate(name, *flags):
+                 dest = work / name
+                 report = json.loads(
+                     subprocess.check_output([*cmd, "--patch", dest, *flags])
+@@ -134,36 +49,24 @@
+                 self.assertEqual(verified["verified"], new.stat().st_size)
+                 return report
+
+-            legacy = emit("legacy", "--legacy")
+-            fast = emit("fast", "--fast")
+-            full = emit("full", "--full")
+-            default = emit("default")
++            legacy = generate("legacy", "--legacy")
++            fast = generate("fast", "--fast")
++            default = generate("default")
+             self.assertEqual(list(legacy["sizes"]), ["legacy"])
+             self.assertEqual(fast["sizes"]["legacy"], legacy["sizes"]["legacy"])
+-            for explicit in (legacy, fast, full):
+-                self.assertNotIn("screen", explicit)
+-            self.assertEqual(full["orders"][0], fast["order"])
+-            self.assertEqual(len(full["orders"]), 2)
++            self.assertEqual(default["orders"][0], fast["order"])
++            self.assertEqual(len(default["orders"]), 2)
+             self.assertEqual(
+-                full["sizes"].keys() - fast["sizes"].keys(), {"second_chain"}
++                default["sizes"].keys() - fast["sizes"].keys(), {"second_chain"}
+             )
+-            screen = default["screen"]
+-            self.assertEqual(screen["second"], full["orders"][1])
+-            keep = screen["second_score"] <= screen["first_score"]
+-            self.assertEqual(screen["reason"], "keep" if keep else "skip")
+-            self.assertEqual(default["sizes"], (full if keep else fast)["sizes"])
+-            expected = work / ("full" if keep else "fast")
+-            self.assertEqual((work / "default").read_bytes(), expected.read_bytes())
+             self.assertLessEqual(
+                 (work / "default").stat().st_size, (work / "fast").stat().st_size
+             )
+             self.assertEqual(old.read_bytes(), data)
+             new.write_bytes(data[:100])
+-            only = emit("single")
++            only = generate("single")
+             self.assertEqual(only["orders"], ["w1"])
+             self.assertNotIn("second_chain", only["sizes"])
+-            self.assertEqual(only["screen"]["reason"], "single")
+-            self.assertNotIn("second_score", only["screen"])
+
+
+ if __name__ == "__main__":
+--- a/research/test_second_order.py
++++ b/research/test_second_order.py
+@@ -48,7 +48,7 @@
+             [r["fast"] for r in previous if r["status"] == "verified"], baseline
+         )
+
+-    def test_full_mode_meets_original_release_protocol(self):
++    def test_default_meets_fresh_release_protocol(self):
+         rows = read(ROOT / "second-order.tsv", ROOT / "second-order.csv")
+         savings = [
+             (r["project"], int(r["fast"]) - int(r["chosen"]))
+--- a/research/second-order.sha256
++++ b/research/second-order.sha256
+@@ -6,7 +6,7 @@
+ f681d81a0f6416da3aebff740ef35aefa3d4332b0e685bf19c906864b9111416  src/bin/carry.rs
+ 7d4373a354a882e052b874bf0b58b6d54c6196abda2ac8e280451ad8b4987640  src/bin/sequence.rs
+ c86b2d8bf58bbbd15c18c5bd613d376381e4dc6e82084817b30e1adf4298a2f8  research/carry-holdout.tsv
+-fe622f5ad316b99bd4f159c4e9f19cc01f124d7c7be7da94424d8799b1942a88  research/carry.py
++e03f5ac0f329cc37eec072075608fb4999d6d004cac33da3ab2a1c27488d4fa6  research/carry.py
+ 882bed2e6dee83a78869a7877c4da75649a951456374f75f9f2ac80599cc9320  research/carry.patch
+ 2a6eca8bda6c7bf6713a31055fde2655c555475f0d2ee465b43ba7636115180a  research/records.py
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
+@@ -22,7 +22,7 @@
+ b0eb7006af9824d793f361f2671c353fda3c87d6fa0c9831b8228b57e524129e  research/budget.py
+ 9785a0bb2a0158d381d4a763cfc6bd9c699093486ef3fa4267cd46d78303429a  research/budget.patch
+ a2a71167f0c0cf43183fcde084b5bc35f156ddc8795952b92050433f815e4ada  research/grouping.py
+-bd91d73b12a908ad107e847f11de5f491d368ad26c8583947bb5df69de613167  research/selection.py
++8a1d38b92a1d7e17d16acc8121d67b50e25b27fb0181415d6bbe6293c95edc3a  research/selection.py
+ dcde5e3aa31d9e9a2d7eeb0d13be00bb1ba798a9f1be3d2fbf76a9188da78cdb  research/second_order.py
+ 14af71b6e07d8bdf30faa53b6d2688a5fb2a1bc2401aaac05f3a8e819871123d  research/second_order_inputs.py
+ b7934bfd480785d007954edcc8489ec53ad3030d23d09883c715e30e3311a6c1  research/second-order-protocol.md
+--- a/research/carry-holdout.sha256
++++ b/research/carry-holdout.sha256
+@@ -8,7 +8,7 @@
+ c86b2d8bf58bbbd15c18c5bd613d376381e4dc6e82084817b30e1adf4298a2f8  research/carry-holdout.tsv
+ ba6db09a157b5c8f43f97d2ec7cf094a91822c2523bd6032a4e1d4172c3d66de  research/carry-holdout-protocol.md
+ 53a0bd52ac22d466f59876f702503ffffb06afa8a2523f29883ba4bf9843a80e  research/carry_holdout.py
+-fe622f5ad316b99bd4f159c4e9f19cc01f124d7c7be7da94424d8799b1942a88  research/carry.py
++e03f5ac0f329cc37eec072075608fb4999d6d004cac33da3ab2a1c27488d4fa6  research/carry.py
+ 882bed2e6dee83a78869a7877c4da75649a951456374f75f9f2ac80599cc9320  research/carry.patch
+ 2a6eca8bda6c7bf6713a31055fde2655c555475f0d2ee465b43ba7636115180a  research/records.py
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py

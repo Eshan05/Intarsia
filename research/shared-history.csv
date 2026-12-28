@@ -1,0 +1,7 @@
+case,slots,verified,max_reads,shared,order,mask,reset,ties,reset_as_shared,reset_order,reset_mask,common_orders
+copy,0,48,3,4448,201,49,6782,1,4463,021,35,0
+copy,1,288,5,2358,012,43,2636,1,2363,012,47,1
+copy,2,384,6,286,012,63,552,1,286,012,63,1
+shared,0,48,3,6528,201,33,10934,1,8581,012,3,0
+shared,1,288,5,4441,012,43,8878,1,6520,012,15,1
+shared,2,384,6,2374,012,63,6815,1,2374,012,63,1

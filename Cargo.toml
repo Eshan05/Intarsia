@@ -1,0 +1,13 @@
+[package]
+name = "intarsia"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib"] }
+memmap2 = "0.9.12"
+tempfile = "3.27.0"
+xz2 = "0.1.7"
+
+[workspace]
+resolver = "3"

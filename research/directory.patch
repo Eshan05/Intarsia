@@ -1,0 +1,53 @@
+--- a/src/bin/directory.rs
++++ b/src/bin/directory.rs
+@@ -27,13 +27,13 @@
+     }
+     Err(bad())
+ }
+-fn old_bytes(f: &File, old: u64, off: u64, buf: &mut [u8]) -> io::Result<()> {
++fn old_bytes(f: &Extents, old: u64, off: u64, buf: &mut [u8]) -> io::Result<()> {
+     let n = old.saturating_sub(off).min(buf.len() as u64) as usize;
+     buf[n..].fill(0);
+     f.read_exact_at(&mut buf[..n], off)
+ }
+-fn install(r: &mut impl Read, f: &File, tmp: &File) -> io::Result<()> {
+-    let old = f.metadata()?.len();
++fn install(r: &mut impl Read, f: &Extents, tmp: &File) -> io::Result<()> {
++    let old = f.old;
+     let mut h = [0; 4];
+     let mut field = || -> io::Result<u64> {
+         r.read_exact(&mut h)?;
+@@ -42,9 +42,10 @@
+     let n = field()?;
+     let cap = field()?;
+     let count = field()? as usize;
+-    check(count == n.div_ceil(B as u64) as usize && cap + n.saturating_sub(old) <= n / 100)?;
++    check(count == n.div_ceil(B as u64) as usize && n == f.new && cap <= f.limit)?;
+     let mut written = vec![false; count];
+     let mut saved = vec![false; (cap / B as u64) as usize];
++    let mut origin = vec![0u64; saved.len()];
+     let mut k = 0i64;
+     let mut out = [0u8; B];
+     let mut src = [0u8; B];
+@@ -81,11 +82,13 @@
+                             off as usize % B + size <= B
+                                 && !written.get(block).copied().unwrap_or(false),
+                         )?;
++                        f.record((dest + pos) as u64, off as u64, size as u64);
+                         old_bytes(f, old, off as u64, &mut src[..size])?;
+                     } else {
+                         check(off <= -2)?;
+                         let addr = (-2 - off) as usize;
+                         check(addr % B + size <= B && saved.get(addr / B) == Some(&true))?;
++                        f.record((dest + pos) as u64, origin[addr / B] + (addr % B) as u64, size as u64);
+                         tmp.read_exact_at(&mut src[..size], addr as u64)?;
+                     }
+                     diff.read_exact(bytes)?;
+@@ -99,6 +102,7 @@
+             if slot >= 0 {
+                 old_bytes(f, old, dest as u64, &mut src)?;
+                 tmp.write_all_at(&src, slot as u64 * B as u64)?;
++                origin[slot as usize] = dest as u64;
+                 saved[slot as usize] = true;
+             }
+             f.write_all_at(&out[..pos], dest as u64)?;

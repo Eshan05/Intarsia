@@ -1,0 +1,11 @@
+project,blocks,largest_component,slots,lower,upper,degree_bound,verified_bytes
+msgspec,102,55,0,4,13,4,
+ujson,26,16,0,9,9,0,
+greenlet,354,3,3,1,1,0,13841
+multidict,188,97,1,2,6,1,
+uvloop,3895,3197,38,44,1137,44,
+markupsafe,11,3,0,1,1,0,
+bcrypt,155,145,1,9,62,9,
+lupa,277,201,0,22,148,22,
+watchfiles,268,264,0,16,78,16,
+cffi,273,1,2,0,0,0,329

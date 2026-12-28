@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="326" viewBox="0 0 960 326" role="img" aria-labelledby="title"><title id="title">Total patch size across 15 Linux updates</title>
+<rect width="960" height="326" rx="18" fill="#102138"/>
+<g font-family="Arial, Helvetica, sans-serif">
+<text x="32" y="44" text-anchor="start" font-size="27" font-weight="700" fill="#edf5fb">Total patch size across 15 Linux updates</text>
+<text x="928" y="43" text-anchor="end" font-size="17" font-weight="400" fill="#adc2d7">Smaller is better</text>
+<text x="32" y="91" text-anchor="start" font-size="20" font-weight="700" fill="#59dfbf">Intarsia</text>
+<text x="32" y="111" text-anchor="start" font-size="15" font-weight="400" fill="#adc2d7">In place</text>
+<rect x="210" y="80" width="582" height="26" rx="4" fill="#20374d"/>
+<rect x="210" y="80" width="243.76" height="26" rx="4" fill="#59dfbf"/>
+<text x="928" y="100" text-anchor="end" font-size="20" font-weight="700" fill="#59dfbf">5.11 MiB</text>
+<text x="32" y="151" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">detools</text>
+<text x="32" y="171" text-anchor="start" font-size="15" font-weight="400" fill="#adc2d7">In place</text>
+<rect x="210" y="140" width="582" height="26" rx="4" fill="#20374d"/>
+<rect x="210" y="140" width="297.7" height="26" rx="4" fill="#8db3ff"/>
+<text x="928" y="160" text-anchor="end" font-size="20" font-weight="700" fill="#8db3ff">6.25 MiB</text>
+<text x="32" y="211" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">BSDIFF40</text>
+<text x="32" y="231" text-anchor="start" font-size="15" font-weight="400" fill="#adc2d7">Separate output</text>
+<rect x="210" y="200" width="582" height="26" rx="4" fill="#20374d"/>
+<rect x="210" y="200" width="352.85" height="26" rx="4" fill="#92a6ba"/>
+<text x="928" y="220" text-anchor="end" font-size="20" font-weight="700" fill="#92a6ba">7.40 MiB</text>
+<text x="32" y="271" text-anchor="start" font-size="20" font-weight="700" fill="#edf5fb">xdelta</text>
+<text x="32" y="291" text-anchor="start" font-size="15" font-weight="400" fill="#adc2d7">Separate output</text>
+<rect x="210" y="260" width="582" height="26" rx="4" fill="#20374d"/>
+<rect x="210" y="260" width="582.0" height="26" rx="4" fill="#92a6ba"/>
+<text x="928" y="280" text-anchor="end" font-size="20" font-weight="700" fill="#92a6ba">12.21 MiB</text>
+</g></svg>

@@ -1,0 +1,82 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -32,6 +32,16 @@
+     buf[n..].fill(0);
+     f.read_exact_at(&mut buf[..n], off)
+ }
++fn allowance(n: u64) -> io::Result<u64> {
++    match std::env::var_os("INTARSIA_BUDGET_BYTES") {
++        None => Ok(n / 100),
++        Some(s) => s
++            .to_str()
++            .and_then(|v| v.parse().ok())
++            .filter(|&v| v <= n)
++            .ok_or_else(bad),
++    }
++}
+ fn install(r: &mut impl Read, f: &File, tmp: &File) -> io::Result<()> {
+     let old = f.metadata()?.len();
+     let mut h = [0; 4];
+@@ -42,7 +52,7 @@
+     let n = field()?;
+     let cap = field()?;
+     let count = field()? as usize;
+-    check(count == n.div_ceil(B as u64) as usize && cap + n.saturating_sub(old) <= n / 100)?;
++    check(count == n.div_ceil(B as u64) as usize && cap + n.saturating_sub(old) <= allowance(n)?)?;
+     let mut written = vec![false; count];
+     let mut saved = vec![false; (cap / B as u64) as usize];
+     let mut k = 0i64;
+@@ -147,7 +157,7 @@
+         "verified {n} bytes, scratch {}, growth {}, budget {}",
+         scratch.metadata()?.len(),
+         n.saturating_sub(old_len),
+-        n / 100
++        allowance(n)?
+     );
+     Ok(())
+ }
+--- a/src/bin/plan.rs
++++ b/src/bin/plan.rs
+@@ -15,6 +15,16 @@
+ type Groups<'a> = Vec<Vec<Part<'a>>>;
+ fn invalid() -> io::Error {
+     io::Error::other("invalid V3 records or budget")
++}
++fn allowance(n: usize) -> io::Result<usize> {
++    match std::env::var_os("INTARSIA_BUDGET_BYTES") {
++        None => Ok(n / 100),
++        Some(s) => s
++            .to_str()
++            .and_then(|v| v.parse().ok())
++            .filter(|&v| v <= n)
++            .ok_or_else(invalid),
++    }
+ }
+ fn parse(mut input: &[u8], n: usize) -> io::Result<(Groups<'_>, usize)> {
+     let header = input.split_off(..8).ok_or_else(invalid)?;
+@@ -22,7 +32,7 @@
+     if old == 0 || n == 0 || old.max(n) >= 1 << 31 || header[4..] != (n as u32).to_le_bytes() {
+         return Err(invalid());
+     }
+-    let cap = (n / 100)
++    let cap = allowance(n)?
+         .checked_sub(n.saturating_sub(old))
+         .ok_or_else(invalid)?
+         / B;
+--- a/research/records.py
++++ b/research/records.py
+@@ -12,10 +12,12 @@
+ from reference import B, encode, matches
+ 
+ 
+-def export(old, target, path):
++def export(old, target, path, budget=None):
+     size = old.stat().st_size
+     n = target.stat().st_size
+-    if not 0 < min(size, n) <= max(size, n) < 2**31 or n - size > n // 100:
++    if budget is None:
++        budget = n // 100
++    if not 0 < min(size, n) <= max(size, n) < 2**31 or n - size > budget:
+         raise ValueError("unsupported lengths or growth exceeds budget")
+     with path.open("xb") as f:
+         f.write(struct.pack("<II", size, n))

@@ -1,0 +1,732 @@
+--- a/src/bin/plan.rs
++++ b/src/bin/plan.rs
+@@ -263,31 +263,20 @@
+     let args: Vec<_> = std::env::args_os().skip(1).collect();
+     let [records, target, path, options @ ..] = args.as_slice() else {
+         return Err(io::Error::other(
+-            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted|adaptive [SECOND_RAW]|w1|w16]",
++            "usage: plan RECORDS TARGET RAW [forward|reverse|weighted|adaptive|w1|w16]",
+         ));
+     };
+     // SAFETY: research inputs must remain immutable for the entire run.
+     let data = unsafe { Mmap::map(&File::open(records)?)? };
+     let new = unsafe { Mmap::map(&File::open(target)?)? };
+     let (groups, cap) = parse(&data, new.len())?;
+-    let write_plan = |output: &std::ffi::OsStr, steps: &[usize]| -> io::Result<()> {
+-        let mut out = BufWriter::new(File::create_new(output)?);
+-        encode(&groups, &new, cap, steps, &mut out)?;
+-        out.flush()
+-    };
+     let steps = match options {
+-        [] => select(&groups, &new, cap, false, 1)?.remove(0).steps,
+-        [mode] if mode == "weighted" => select(&groups, &new, cap, false, 1)?.remove(0).steps,
+-        [mode] | [mode, _] if mode == "adaptive" => {
+-            let ranked = select(&groups, &new, cap, true, options.len())?;
+-            for (candidate, output) in ranked
+-                .iter()
+-                .zip(std::iter::once(path).chain(&options[1..]))
+-            {
+-                write_plan(output, &candidate.steps)?;
+-                println!("{}", candidate.name);
+-            }
+-            return Ok(());
++        [] => select(&groups, &new, cap, false)?.1,
++        [mode] if mode == "weighted" => select(&groups, &new, cap, false)?.1,
++        [mode] if mode == "adaptive" => {
++            let (name, steps) = select(&groups, &new, cap, true)?;
++            println!("{name}");
++            steps
+         }
+         [mode] if mode == "w1" => order(&groups, 1),
+         [mode] if mode == "w16" => order(&groups, 16),
+@@ -295,13 +284,9 @@
+         [mode] if mode == "reverse" => (0..groups.len()).rev().collect(),
+         _ => return Err(io::Error::other("unknown planner mode")),
+     };
+-    write_plan(path, &steps)
+-}
+-
+-struct Candidate {
+-    name: &'static str,
+-    score: u64,
+-    steps: Vec<usize>,
++    let mut out = BufWriter::new(File::create_new(path)?);
++    encode(&groups, &new, cap, &steps, &mut out)?;
++    out.flush()
+ }
+
+ // Keep the original two candidates first so equal scores preserve the baseline.
+@@ -310,9 +295,8 @@
+     new: &[u8],
+     cap: usize,
+     adaptive: bool,
+-    limit: usize,
+-) -> io::Result<Vec<Candidate>> {
+-    let mut ranked = Vec::<Candidate>::new();
++) -> io::Result<(&'static str, Vec<usize>)> {
++    let mut best = None;
+     let names = ["w1", "w16", "forward", "reverse"];
+     for name in names.into_iter().take(if adaptive { 4 } else { 2 }) {
+         let steps = match name {
+@@ -321,23 +305,14 @@
+             "forward" => (0..groups.len()).collect(),
+             _ => (0..groups.len()).rev().collect(),
+         };
+-        // With fixed matches and budget, equal write sequences emit identical
+-        // instructions. Equal compressed lengths alone do not imply a duplicate.
+-        if ranked.iter().any(|candidate| candidate.steps == steps) {
+-            continue;
+-        }
+         let mut z = ZlibEncoder::new(io::sink(), Compression::fast());
+         encode(groups, new, cap, &steps, &mut z)?;
+         z.try_finish()?;
+-        ranked.push(Candidate {
+-            name,
+-            score: z.total_out(),
+-            steps,
+-        });
+-        ranked.sort_by_key(|candidate| candidate.score);
+-        ranked.truncate(limit);
+-    }
+-    Ok(ranked)
++        if best.as_ref().is_none_or(|(size, _)| z.total_out() < *size) {
++            best = Some((z.total_out(), (name, steps)))
++        }
++    }
++    Ok(best.unwrap().1)
+ }
+
+ #[cfg(test)]
+--- a/tests/selection.rs
++++ b/tests/selection.rs
+@@ -44,55 +44,3 @@
+     assert!(candidates.iter().all(|c| c.2 >= *score));
+     assert_ne!(candidates[0].1, candidates[1].1);
+ }
+-
+-#[test]
+-fn adaptive_emits_the_two_best_distinct_sequences_when_available() {
+-    for blocks in [1, 3, 19] {
+-        let tmp = tempfile::tempdir().unwrap();
+-        let dir = tmp.path();
+-        let size = 4096_u32 * blocks;
+-        let mut records = size.to_le_bytes().repeat(2);
+-        let mut target = Vec::new();
+-        for k in 0..blocks {
+-            // Adjacent reads and equal source/destination blocks exercise
+-            // duplicate schedules, including the single-order case.
+-            let src = if blocks == 19 { (k + 1) % blocks } else { k };
+-            records.extend((src * 4096).to_le_bytes());
+-            records.extend(4096_u16.to_le_bytes());
+-            records.extend([0; 4096]);
+-            target.extend([src as u8; 4096]);
+-        }
+-        fs::write(dir.join("matches"), records).unwrap();
+-        fs::write(dir.join("new"), target).unwrap();
+-        let mut expected = Vec::new();
+-        for name in ["w1", "w16", "forward", "reverse"] {
+-            let bytes = plan(dir, name).0;
+-            if expected.iter().any(|(_, stream, _)| stream == &bytes) {
+-                continue;
+-            }
+-            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+-            std::io::Write::write_all(&mut z, &bytes).unwrap();
+-            expected.push((name, bytes, z.finish().unwrap().len()));
+-        }
+-        expected.sort_by_key(|x| x.2);
+-        expected.truncate(2);
+-        let result = Command::new(env!("CARGO_BIN_EXE_plan"))
+-            .current_dir(dir)
+-            .args(["matches", "new", "first", "adaptive", "second"])
+-            .output()
+-            .unwrap();
+-        assert!(result.status.success(), "{:?}", result.stderr);
+-        let names = String::from_utf8(result.stdout).unwrap();
+-        assert_eq!(
+-            names.lines().collect::<Vec<_>>(),
+-            expected.iter().map(|x| x.0).collect::<Vec<_>>()
+-        );
+-        assert_eq!(fs::read(dir.join("first")).unwrap(), expected[0].1);
+-        assert_eq!(plan(dir, "adaptive").0, expected[0].1);
+-        if blocks == 1 {
+-            assert!(!dir.join("second").exists());
+-        } else {
+-            assert_eq!(fs::read(dir.join("second")).unwrap(), expected[1].1);
+-        }
+-    }
+-}
+--- a/research/selection.py
++++ b/research/selection.py
+@@ -14,8 +14,7 @@
+
+ from carry import recode
+ from chrome_profiles import encode
+-from directory import PROFILE
+-from directory import receiver as build_receiver
++from directory import PROFILE, receiver
+ from orders import verify
+ from records import export
+ from sequence import propose
+@@ -24,6 +23,15 @@
+ def compress(raw, patch):
+     with raw.open("rb") as src, lzma.open(patch, "xb", format=lzma.FORMAT_ALONE) as out:
+         shutil.copyfileobj(src, out)
++
++
++def build_receiver(work):
++    # Compile the same tagged receiver as the holdout without altering frozen V3.
++    base = work / "build"
++    (base / "src/bin").mkdir(parents=True)
++    for name in ("Cargo.toml", "Cargo.lock", "src/main.rs"):
++        shutil.copyfile(name, base / name)
++    return receiver(work)
+
+
+ def check_patch(binary, old, new, patch):
+@@ -54,34 +62,21 @@
+     return min(sizes, key=sizes.get)
+
+
+-def generate(old, new, records, work, patch, binary=None, *, legacy=False, second=True):
+-    if legacy:
+-        second = False
++def generate(old, new, records, work, patch, binary=None, *, legacy=False):
+     if not legacy and binary is None:
+         binary = build_receiver(work)
+     raw = work / "selected"
+-    alternate = work / "alternate"
+-    command = ["target/release/plan", records, new, raw, "adaptive"]
+-    if second:
+-        command.append(alternate)
+-    orders = subprocess.check_output(command, text=True).splitlines()
++    order = subprocess.check_output(
++        ["target/release/plan", records, new, raw, "adaptive"], text=True
++    ).strip()
+     candidates = {"legacy": work / "legacy.v3"}
+     compress(raw, candidates["legacy"])
+     if not legacy:
+-        target = new.read_bytes()
+-        for index, source in enumerate((raw, alternate)[: len(orders)]):
+-            # Release the gated plan and carry instructions before the next order.
+-            with tempfile.TemporaryDirectory(dir=work) as tmp:
+-                gated = Path(tmp) / "gated"
+-                gated.write_bytes(propose(source.read_bytes(), target)[2])
+-                if index == 0:
+-                    candidates["baseline"] = work / "baseline.v3"
+-                    encode(gated, candidates["baseline"], PROFILE, raw=True)
+-                key = "second_chain" if index else "chain"
+-                candidates[key] = recode(new, gated, Path(tmp), "chain").rename(
+-                    work / f"{key}.lzma"
+-                )
+-        del target
++        gated = work / "gated"
++        gated.write_bytes(propose(raw.read_bytes(), new.read_bytes())[2])
++        candidates["baseline"] = work / "baseline.v3"
++        encode(gated, candidates["baseline"], PROFILE, raw=True)
++        candidates["chain"] = recode(new, gated, work, "chain")
+     sizes = {name: path.stat().st_size for name, path in candidates.items()}
+     selected = choose(sizes)
+     winner = candidates[selected]
+@@ -91,9 +86,6 @@
+         result = check_patch(binary, old, new, winner)
+     with winner.open("rb") as src, patch.open("xb") as dst:
+         shutil.copyfileobj(src, dst)
+-    if second:
+-        result["orders"] = orders
+-    order = orders[1] if selected == "second_chain" else orders[0]
+     return dict(order=order, sizes=sizes, selected=selected, **result)
+
+
+@@ -136,18 +128,12 @@
+     action = parser.add_mutually_exclusive_group()
+     action.add_argument("--patch", type=Path, help="emit the smallest verified patch")
+     action.add_argument("--verify", type=Path, help="verify a tagged or legacy patch")
+-    mode = parser.add_mutually_exclusive_group()
+-    mode.add_argument(
++    parser.add_argument(
+         "--legacy", action="store_true", help="use the original selector and receiver"
+-    )
+-    mode.add_argument(
+-        "--fast", action="store_true", help="only encode the first-ranked write order"
+     )
+     args = parser.parse_args()
+     if args.legacy and not args.patch:
+         parser.error("--legacy requires --patch")
+-    if args.fast and not args.patch:
+-        parser.error("--fast requires --patch")
+     if args.patch and args.patch.exists():
+         parser.error("output already exists")
+     with tempfile.TemporaryDirectory() as tmp:
+@@ -172,7 +158,6 @@
+                         work,
+                         args.patch,
+                         legacy=args.legacy,
+-                        second=not args.fast,
+                     )
+                 )
+             )
+--- a/research/selection_replay.py
++++ b/research/selection_replay.py
+@@ -25,7 +25,7 @@
+         for row, path in ((a, old), (b, new)):
+             extract(row, path, cache / Path(row.split()[0]).name if cache else None)
+         export(old, new, records)
+-        result = generate(old, new, records, work, patch, binary, second=False)
++        result = generate(old, new, records, work, patch, binary)
+         sizes = result["sizes"]
+         if any(sizes[k] != int(ref[k]) for k in ("baseline", "chain")):
+             raise ValueError((name, platform, "candidate drift"))
+--- a/research/directory.py
++++ b/research/directory.py
+@@ -173,16 +173,8 @@
+                 shutil.copyfileobj(src, f)
+
+
+-def receiver(work=None):
+-    # A patch can be replayed without the generator's work tree or budget build.
+-    with tempfile.TemporaryDirectory(dir=work) as tmp:
+-        return _build_receiver(Path(tmp))
+-
+-
+-def _build_receiver(base):
+-    (base / "src/bin").mkdir(parents=True)
+-    for name in ("Cargo.toml", "Cargo.lock", "src/main.rs"):
+-        shutil.copyfile(name, base / name)
++def receiver(work):
++    base = work / "build"
+     core = Path("src/main.rs").read_text().split("fn main()", 1)[0]
+     (base / "src/bin/directory.rs").write_text(core + '\ninclude!("../extents.rs");\n')
+     shutil.copyfile("research/extents.rs", base / "src/extents.rs")
+@@ -288,7 +280,7 @@
+
+
+ def measure(old, new, work):
+-    binary = receiver()
++    binary = receiver(work)
+     _, rows, limits = layout(inventory(old), inventory(new))
+     growth = sum(max(n - m, 0) for _, m, n in rows)
+     writer = csv.writer(sys.stdout, lineterminator="\n")
+--- a/research/directory.patch
++++ b/research/directory.patch
+@@ -33,13 +33,13 @@
+                              off as usize % B + size <= B
+                                  && !written.get(block).copied().unwrap_or(false),
+                          )?;
+-+                        f.record((dest + pos) as u64, off as u64, size as u64);
+++                        f.record(dest as u64, off as u64, size as u64);
+                          old_bytes(f, old, off as u64, &mut src[..size])?;
+                      } else {
+                          check(off <= -2)?;
+                          let addr = (-2 - off) as usize;
+                          check(addr % B + size <= B && saved.get(addr / B) == Some(&true))?;
+-+                        f.record((dest + pos) as u64, origin[addr / B] + (addr % B) as u64, size as u64);
+++                        f.record(dest as u64, origin[addr / B] + (addr % B) as u64, size as u64);
+                          tmp.read_exact_at(&mut src[..size], addr as u64)?;
+                      }
+                      diff.read_exact(bytes)?;
+--- a/research/extents.rs
++++ b/research/extents.rs
+@@ -1,9 +1,9 @@
+ // Compiled alongside the frozen V3 decoder in the isolated directory trial.
+-use std::cell::{Cell, RefCell};
++use std::cell::Cell;
+ use std::io::{Seek, SeekFrom};
+
+ struct Extent {
+-    id: u64,
++    file: File,
+     start: u64,
+     before: u64,
+     after: u64,
+@@ -11,7 +11,6 @@
+
+ struct Extents {
+     parts: Vec<Extent>,
+-    handles: RefCell<Vec<(u64, File)>>,
+     old: u64,
+     new: u64,
+     limit: u64,
+@@ -19,25 +18,6 @@
+ }
+
+ impl Extents {
+-    // Bound open handles even when one stream spans thousands of files.
+-    fn with_file(&self, id: u64, op: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+-        const MAX_OPEN: usize = 16;
+-        let mut handles = self.handles.borrow_mut();
+-        if let Some(i) = handles.iter().position(|(key, _)| *key == id) {
+-            handles[..=i].rotate_right(1);
+-        } else {
+-            if handles.len() == MAX_OPEN {
+-                handles.pop();
+-            }
+-            let file = File::options()
+-                .read(true)
+-                .write(true)
+-                .open(id.to_string())?;
+-            handles.insert(0, (id, file));
+-        }
+-        op(&handles[0].1)
+-    }
+-
+     fn at(&self, offset: u64) -> &Extent {
+         &self.parts[self.parts.partition_point(|x| x.start <= offset) - 1]
+     }
+@@ -59,7 +39,7 @@
+         let local = off - e.start;
+         let n = e.before.saturating_sub(local).min(out.len() as u64) as usize;
+         out[n..].fill(0);
+-        self.with_file(e.id, |file| file.read_exact_at(&mut out[..n], local))
++        e.file.read_exact_at(&mut out[..n], local)
+     }
+
+     fn write_all_at(&self, bytes: &[u8], off: u64) -> io::Result<()> {
+@@ -67,15 +47,13 @@
+         let local = off - e.start;
+         let n = e.after.saturating_sub(local).min(bytes.len() as u64) as usize;
+         check(bytes[n..].iter().all(|x| *x == 0))?;
+-        self.with_file(e.id, |file| file.write_all_at(&bytes[..n], local))
++        e.file.write_all_at(&bytes[..n], local)
+     }
+
+     fn set_len(&self, n: u64) -> io::Result<()> {
+         check(n == self.new)?;
+         for e in &self.parts {
+-            if e.before != e.after {
+-                self.with_file(e.id, |file| file.set_len(e.after))?;
+-            }
++            e.file.set_len(e.after)?;
+         }
+         Ok(())
+     }
+@@ -109,12 +87,15 @@
+         let mut parts = vec![];
+         let mut start = 0;
+         for _ in 0..count {
+-            let id = number()?;
+-            let before = std::fs::metadata(id.to_string())?.len();
++            let file = File::options()
++                .read(true)
++                .write(true)
++                .open(number()?.to_string())?;
++            let before = file.metadata()?.len();
+             let after = number()?;
+             growth += after.saturating_sub(before);
+             parts.push(Extent {
+-                id,
++                file,
+                 start,
+                 before,
+                 after,
+@@ -132,7 +113,6 @@
+     for (parts, old, new, len) in groups {
+         let map = Extents {
+             parts,
+-            handles: RefCell::new(Vec::new()),
+             old,
+             new,
+             limit: remaining,
+--- a/research/test_directory.py
++++ b/research/test_directory.py
+@@ -1,50 +1,23 @@
+ """Exercise directory operations missing from the Chrome version pair."""
+
+-import csv
+-import lzma
+ import random
+-import resource
+-import shutil
+-import struct
+ import subprocess
+-import sys
+ import tempfile
+-import unittest
+ from pathlib import Path
+
+ import budget
+-from directory import (
+-    NEW,
+-    OLD,
+-    B,
+-    inventory,
+-    layout,
+-    plan,
+-    receiver,
+-    verify,
+-    write_patch,
+-)
+-from match_cost import encode, pack
++from directory import inventory, layout, plan, receiver, verify
+
+
+-class DirectoryTests(unittest.TestCase):
+-    @classmethod
+-    def setUpClass(cls):
+-        subprocess.run(
+-            ["cargo", "build", "--release", "--locked", "--bin", "sequence"], check=True
+-        )
+-        cls.binary = receiver()
+-
+-    def setUp(self):
+-        folder = tempfile.TemporaryDirectory()
+-        self.addCleanup(folder.cleanup)
+-        self.work = Path(folder.name)
+-        self.old, self.new = self.work / OLD, self.work / NEW
+-        self.old.mkdir()
+-        self.new.mkdir()
+-
+-    def test_replay_under_descriptor_limit(self):
+-        work, old, new = self.work, self.old, self.new
++def test_directory():
++    subprocess.run(
++        ["cargo", "build", "--release", "--locked", "--bin", "sequence"], check=True
++    )
++    with tempfile.TemporaryDirectory() as root:
++        work = Path(root)
++        old, new = work / "a", work / "b"
++        old.mkdir()
++        new.mkdir()
+         rng = random.Random(112)
+         a, b = rng.randbytes(600001), rng.randbytes(600013)
+         for folder, x, y in [(old, a, b), (new, b, a)]:
+@@ -61,74 +34,24 @@
+         (new / "added").write_bytes(b"fresh")
+         (new / "zero").touch()
+         budget.build(work / "build")
+-        for i in range(80):
+-            data = rng.randbytes(2047)
+-            (old / f"data{i}").write_bytes(b"A" + data)
+-            (new / f"data{i}").write_bytes(b"B" + data)
+-        before = inventory(old)
++        binary = receiver(work)
+         plan(old, new, None, work)
+-        moves, _, limits = layout(before, inventory(new))
+-        self.assertEqual(moves, {"moved": "old"})
+-        patches = work / "patches"
+-        patches.mkdir()
+-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
++        moves, _, limits = layout(inventory(old), inventory(new))
++        assert moves == {"moved": "old"}
++        for label, limit in zip(("changed", "whole"), limits):
++            r = verify(binary, old, new, work / label, limit)
++            assert r[1] == 17 and r[6] > 1000000 and r[7] == 6, r
+         try:
+-            resource.setrlimit(
+-                resource.RLIMIT_NOFILE, (min(64, soft) if soft >= 0 else 64, hard)
+-            )
+-            for label, limit in zip(("changed", "whole"), limits):
+-                shutil.copyfile(work / label, patches / label)
+-                r = verify(self.binary, old, new, patches / label, limit)
+-                self.assertEqual((r[1], r[7]), (17, 86))
+-                self.assertGreater(r[6], 1000000)
+-        finally:
+-            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+-        with self.assertRaises(subprocess.CalledProcessError):
+-            verify(self.binary, old, new, work / "changed", 16)
+-        output = subprocess.check_output(
+-            [sys.executable, "research/directory.py", work, patches, "--verify-only"],
+-            text=True,
++            verify(binary, old, new, work / "changed", 16)
++        except subprocess.CalledProcessError:
++            pass
++        else:
++            raise AssertionError("growth exceeded allowance")
++        assert (old / "first").read_bytes() == a
++        print(
++            "verified cross-file swap, partial blocks, rename, creation, deletion, modes, empty directory, link and budget refusal"
+         )
+-        rows = list(csv.DictReader(output.splitlines()))
+-        self.assertEqual([row["basis"] for row in rows[:2]], ["changed", "whole"])
+-        self.assertTrue(all(row["verified_files"] == "86" for row in rows))
+-        self.assertEqual(
+-            sorted(p.name for p in patches.iterdir()), ["changed", "whole"]
+-        )
+-        self.assertEqual(inventory(old), before)
+-
+-    def test_only_real_destination_bytes_count(self):
+-        old, new = self.old, self.new
+-        (old / "a").write_bytes(b"xx")
+-        (new / "a").write_bytes(b"AB")
+-        (old / "b").write_bytes(b"B" + bytes(B - 2))
+-        (new / "b").write_bytes(b"Q" * (B - 1))
+-        for root in (old, new):
+-            (root / "unchanged").write_bytes(bytes(B * 100))
+-        after = inventory(new)
+-        moves, rows, limits = layout(inventory(old), after)
+-        target = b"AB" + bytes(B - 2) + b"Q" * (B - 1) + bytes(1)
+-        for saved in (False, True):
+-            # After the literal A, only the first byte read from b lands in a.
+-            src = -2 if saved else B
+-            steps = [
+-                (0, -1, [(None, b"A"), (src, bytes(B - 1))]),
+-                (1, 0 if saved else -1, [(None, target[B:])]),
+-            ]
+-            if saved:
+-                steps.reverse()
+-            buffers = [bytearray() for _ in range(3)]
+-            prev = 0
+-            for k, slot, parts in steps:
+-                encode(buffers, k - prev, slot, k * B, parts, target, None)
+-                prev = k
+-            raw = struct.pack("<III", len(target), B if saved else 0, 2) + pack(buffers)
+-            stream, patch = self.work / "stream", self.work / f"patch-{saved}"
+-            stream.write_bytes(lzma.compress(raw, format=lzma.FORMAT_ALONE))
+-            write_patch(patch, after, moves, [(rows, stream, True)])
+-            result = verify(self.binary, old, new, patch, limits[1])
+-            self.assertEqual((result[2], result[6]), (B if saved else 0, 1))
+
+
+ if __name__ == "__main__":
+-    unittest.main()
++    test_directory()
+--- a/research/directory-joint.csv
++++ b/research/directory-joint.csv
+@@ -1,4 +1,4 @@
+ basis,limit,growth,scratch,charged,header,transfer,cross_file_source_bytes,verified_files
+-changed,6381061,671264,5705728,6376992,8184,37508357,1246796,316
+-whole,7843868,671264,7172096,7843360,8184,37372789,1274856,316
+-whole_reuse_changed,7843868,671264,5705728,6376992,8184,37508357,1246796,316
++changed,6381061,671264,5705728,6376992,8184,37508357,1246802,316
++whole,7843868,671264,7172096,7843360,8184,37372789,1274862,316
++whole_reuse_changed,7843868,671264,5705728,6376992,8184,37508357,1246802,316
+--- a/research/test_selection.py
++++ b/research/test_selection.py
+@@ -1,12 +1,6 @@
+ """Tie and compatibility checks for the final encoding selector."""
+
+-import json
+-import random
+-import subprocess
+-import sys
+-import tempfile
+ import unittest
+-from pathlib import Path
+
+ from selection import choose
+
+@@ -22,52 +16,6 @@
+         self.assertEqual(choose({"legacy": 25, "baseline": 27, "chain": 26}), "legacy")
+         self.assertEqual(choose({"legacy": 28, "baseline": 27, "chain": 26}), "chain")
+
+-    def test_second_order_must_strictly_beat_first(self):
+-        first = {"legacy": 100, "baseline": 96, "chain": 94}
+-        self.assertEqual(choose(dict(first, second_chain=94)), "chain")
+-        self.assertEqual(choose(dict(first, second_chain=93)), "second_chain")
+-
+-    def test_selector_modes_and_replay(self):
+-        subprocess.run(
+-            ["cargo", "build", "--locked", "--release", "--bins"], check=True
+-        )
+-        with tempfile.TemporaryDirectory() as tmp:
+-            work = Path(tmp)
+-            old, new = work / "old", work / "new"
+-            data = random.Random(37).randbytes(4096 * 5)
+-            old.write_bytes(data)
+-            new.write_bytes(data[4096:] + data[:4096])
+-            cmd = [sys.executable, "research/selection.py", old, new]
+-
+-            def generate(name, *flags):
+-                dest = work / name
+-                report = json.loads(
+-                    subprocess.check_output([*cmd, "--patch", dest, *flags])
+-                )
+-                self.assertEqual(dest.stat().st_size, min(report["sizes"].values()))
+-                verified = json.loads(subprocess.check_output([*cmd, "--verify", dest]))
+-                self.assertEqual(verified["verified"], new.stat().st_size)
+-                return report
+-
+-            legacy = generate("legacy", "--legacy")
+-            fast = generate("fast", "--fast")
+-            default = generate("default")
+-            self.assertEqual(list(legacy["sizes"]), ["legacy"])
+-            self.assertEqual(fast["sizes"]["legacy"], legacy["sizes"]["legacy"])
+-            self.assertEqual(default["orders"][0], fast["order"])
+-            self.assertEqual(len(default["orders"]), 2)
+-            self.assertEqual(
+-                default["sizes"].keys() - fast["sizes"].keys(), {"second_chain"}
+-            )
+-            self.assertLessEqual(
+-                (work / "default").stat().st_size, (work / "fast").stat().st_size
+-            )
+-            self.assertEqual(old.read_bytes(), data)
+-            new.write_bytes(data[:100])
+-            only = generate("single")
+-            self.assertEqual(only["orders"], ["w1"])
+-            self.assertNotIn("second_chain", only["sizes"])
+-
+
+ if __name__ == "__main__":
+     unittest.main()
+--- a/research/carry-holdout.sha256
++++ b/research/carry-holdout.sha256
+@@ -2,7 +2,7 @@
+ 711a085cf90f797f8dc87eae5e5687f315ff1acacc87ccd0882c7dd312b5271d  Cargo.lock
+ 9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
+ c7d950f16f536db6af34bd50b6cfe9fbd7312dc493896178a3d45725b916e8e8  src/carry_codec.rs
+-c2205a3cd6ebbbfbb7611fed6a43b7ed8a962a13807d1f984d79beba7c2658df  src/bin/plan.rs
++b97ea2ff689c1349ce5c06015a0d7c1ce10ffbe88596391c2ad259a336c5aa62  src/bin/plan.rs
+ f681d81a0f6416da3aebff740ef35aefa3d4332b0e685bf19c906864b9111416  src/bin/carry.rs
+ 7d4373a354a882e052b874bf0b58b6d54c6196abda2ac8e280451ad8b4987640  src/bin/sequence.rs
+ c86b2d8bf58bbbd15c18c5bd613d376381e4dc6e82084817b30e1adf4298a2f8  research/carry-holdout.tsv
+@@ -14,9 +14,9 @@
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
+ c49880a5304e841cfc5ba40d24686bfb44e160d958ecf63e68ba3d6ee3ed2db0  research/sequence.py
+ 3e8994a8944a69d6ba349dff6e668b4eb5ab40201e49293dcfca17699835f1a1  research/match_cost.py
+-3c3561be6622cb452ba95c7757030ddeb00075c3053b98f96abac6f532cb934f  research/directory.py
+-92dcedd845c176797160ea85f52e641a2305a9b3015e80bda545620bde462762  research/directory.patch
+-d86e3ca56632774cda09466b2207be469b66e7db7a2b216066ab9ff6f1007ffe  research/extents.rs
++bef53f1d9442a87d357973bcde5e51ed7ca915ef7c26f17f255f9859b7bdb193  research/directory.py
++cee77d9e31dde71681a88fddb2fc4148b2980754a00686b63f59656b3159a488  research/directory.patch
++58422bd8c17dbd17fb927187dc2bb63645a8daf174ed30f12a486f46aad2f50f  research/extents.rs
+ 5ecaa3a062350d9ec50051f349926459c2001e42e5a38095351566ff2e12424b  research/chrome_profiles.py
+ 77a37ea2c29e74f10a445692514379b1dc68f0d9c643d4d40310263ace9c687f  research/holdout.py
+ 0a84261923b0f846b6c34b5ffa3f6489795455169e765a1aa74b3368ec7a226e  research/diagnose.py
+--- a/research/external.sha256
++++ b/research/external.sha256
+@@ -8,6 +8,6 @@
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
+ ffc77af4d10c73b97425725b11515ee9d9bf872a0eb162e0ac20a7a56bd08de9  research/orders.py
+ 9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
+-c2205a3cd6ebbbfbb7611fed6a43b7ed8a962a13807d1f984d79beba7c2658df  src/bin/plan.rs
++b97ea2ff689c1349ce5c06015a0d7c1ce10ffbe88596391c2ad259a336c5aa62  src/bin/plan.rs
+ adb70ed7bbedfd128802c6661bcaeaef01ef4acad45fd5534186aec55c653502  research/external-wheels.txt
+ 16ffa23ea77c59eff740a0b333e7fae72eee6c1adae1224fdeefc7491b4a20e8  research/external.py
+--- a/research/holdout.sha256
++++ b/research/holdout.sha256
+@@ -1,7 +1,7 @@
+ 75debb6a4277a003f33b5ef0aa04ed929ed66e20ff2a38ddb86eb526f476a158  Cargo.toml
+ 711a085cf90f797f8dc87eae5e5687f315ff1acacc87ccd0882c7dd312b5271d  Cargo.lock
+ 9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
+-c2205a3cd6ebbbfbb7611fed6a43b7ed8a962a13807d1f984d79beba7c2658df  src/bin/plan.rs
++b97ea2ff689c1349ce5c06015a0d7c1ce10ffbe88596391c2ad259a336c5aa62  src/bin/plan.rs
+ 24a8d2d6a731f3a4286beaa3a6ef96dbf19490ccdd16c9120bbab9bda7e872f6  research/reference.py
+ 2a6eca8bda6c7bf6713a31055fde2655c555475f0d2ee465b43ba7636115180a  research/records.py
+ ffc77af4d10c73b97425725b11515ee9d9bf872a0eb162e0ac20a7a56bd08de9  research/orders.py
+--- a/research/large.sha256
++++ b/research/large.sha256
+@@ -1,3 +1,3 @@
+ ab9e6488d4f6bbb23586d3c53ac81c7b7659a641f4702695a951d8fbff0dd630  research/large.txt
+ 77a37ea2c29e74f10a445692514379b1dc68f0d9c643d4d40310263ace9c687f  research/holdout.py
+-456bc302ecdcf33afc883bf4a5d0da66bb982e339e46b60e14d4ac62f551e9e2  research/holdout.sha256
++b41da2eccae77deaca7a274e4f033cf232be8f8159fe929622d4cfd6f0ba2e8b  research/holdout.sha256
+--- a/research/sequence.sha256
++++ b/research/sequence.sha256
+@@ -9,7 +9,7 @@
+ 0a84261923b0f846b6c34b5ffa3f6489795455169e765a1aa74b3368ec7a226e  research/diagnose.py
+ ffc77af4d10c73b97425725b11515ee9d9bf872a0eb162e0ac20a7a56bd08de9  research/orders.py
+ 7d4373a354a882e052b874bf0b58b6d54c6196abda2ac8e280451ad8b4987640  src/bin/sequence.rs
+-c2205a3cd6ebbbfbb7611fed6a43b7ed8a962a13807d1f984d79beba7c2658df  src/bin/plan.rs
++b97ea2ff689c1349ce5c06015a0d7c1ce10ffbe88596391c2ad259a336c5aa62  src/bin/plan.rs
+ 9d18990c4424a803e264fc645154ab26adb2b107fbf8aafcd5cd2e61669c662e  src/main.rs
+ 711a085cf90f797f8dc87eae5e5687f315ff1acacc87ccd0882c7dd312b5271d  Cargo.lock
+ f4466e005abd5b5524ac1c4dc7852008bb22a98acc7900d12dbae4beb8217d00  research/sequence-wheels.txt
+--- a/research/sequence-competitors.sha256
++++ b/research/sequence-competitors.sha256
+@@ -1,5 +1,5 @@
+ f77519b9d4692c9cdfa2db333814310313ed1aa1e5d15e03ea985d1fcd17bb47  research/sequence_competitors.py
+ 4f5e8cc1df403e677e5a87469a90f86fb3513e3cdf2a1d4880731431ebc61da2  research/sequence-holdout.csv
+ 16ffa23ea77c59eff740a0b333e7fae72eee6c1adae1224fdeefc7491b4a20e8  research/external.py
+-b6a0ce5752485fb9839b2be7a271c673ebca92d808fc7784d371014e2c9a8f65  research/sequence.sha256
+-3a020924836bbb7d593e0efbe997412eebc4ddab0e8c2da9e884e6ba131d86a6  research/external.sha256
++eacd692f6ae551a56fccc6a3d0032e64a2f6bde2f41cf4ae9cdf5fc388752a89  research/sequence.sha256
++b73c9a8bc7b536152b7767ce5d3383258aa02a69ebd54cc7771c56986ea8e9c2  research/external.sha256
